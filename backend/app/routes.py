@@ -81,7 +81,7 @@ def submit_quiz_answer(session_id):
     if not question_id:
         return jsonify({"error": "Please provide question_id"}), 400
 
-    if not choice_id:
+    if "choice_id" not in data:
         return jsonify({"error": "Please provide choice_id"}), 400
 
     try:

@@ -59,6 +59,7 @@ const ArtistPage = async ({ params }: ArtistPageProps) => {
             Test your knowledge with 10 carefully selected tracks. Can you
             guess them all before the timer runs out?
           </p>
+          
           <StartQuizButton artistId={artist.id} artistName={artist.name} />
         </div>
       </section>

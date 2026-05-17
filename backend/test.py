@@ -220,6 +220,39 @@ class QuizServiceTest(unittest.TestCase):
         self.assertEqual(1, second_result["score"])
 
     @patch("app.services.fetch_deezer_artist_top_tracks")
+    def test_validate_answer_accepts_timeout_without_choice(self, fetch_tracks):
+        fetch_tracks.return_value = [
+            {
+                "deezer_track_id": index,
+                "title": f"Song {index}",
+                "preview": f"https://preview/{index}.mp3",
+                "album_cover": f"https://cover/{index}.jpg",
+                "rank": index,
+            }
+            for index in range(1, 21)
+        ]
+        session = create_quiz_session(self.artist, limit=200)
+        question_id = session["questions"][0]["id"]
+        correct_choice_id = QUIZ_SESSIONS[session["session_id"]]["answer_key"][question_id]
+
+        result = validate_quiz_answer(
+            session_id=session["session_id"],
+            question_id=question_id,
+            choice_id=None,
+        )
+        second_result = validate_quiz_answer(
+            session_id=session["session_id"],
+            question_id=question_id,
+            choice_id=correct_choice_id,
+        )
+
+        self.assertFalse(result["correct"])
+        self.assertEqual(correct_choice_id, result["correct_choice_id"])
+        self.assertEqual(0, result["score"])
+        self.assertFalse(second_result["correct"])
+        self.assertEqual(0, second_result["score"])
+
+    @patch("app.services.fetch_deezer_artist_top_tracks")
     def test_immediate_answer_endpoint_returns_feedback(self, fetch_tracks):
         fetch_tracks.return_value = [
             {
@@ -248,6 +281,36 @@ class QuizServiceTest(unittest.TestCase):
         self.assertTrue(data["correct"])
         self.assertEqual(correct_choice_id, data["correct_choice_id"])
         self.assertEqual(1, data["score"])
+
+    @patch("app.services.fetch_deezer_artist_top_tracks")
+    def test_immediate_answer_endpoint_accepts_timeout(self, fetch_tracks):
+        fetch_tracks.return_value = [
+            {
+                "deezer_track_id": index,
+                "title": f"Song {index}",
+                "preview": f"https://preview/{index}.mp3",
+                "album_cover": f"https://cover/{index}.jpg",
+                "rank": index,
+            }
+            for index in range(1, 21)
+        ]
+        session = create_quiz_session(self.artist, limit=200)
+        question_id = session["questions"][0]["id"]
+        correct_choice_id = QUIZ_SESSIONS[session["session_id"]]["answer_key"][question_id]
+
+        response = self.app.test_client().post(
+            f"/api/quiz/sessions/{session['session_id']}/answer",
+            json={
+                "question_id": question_id,
+                "choice_id": None,
+            },
+        )
+
+        self.assertEqual(200, response.status_code)
+        data = response.get_json()
+        self.assertFalse(data["correct"])
+        self.assertEqual(correct_choice_id, data["correct_choice_id"])
+        self.assertEqual(0, data["score"])
 
     @patch("app.services.fetch_deezer_artist_top_tracks")
     def test_batch_scoring_reuses_answer_state(self, fetch_tracks):
