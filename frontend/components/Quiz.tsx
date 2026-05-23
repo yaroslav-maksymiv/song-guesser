@@ -42,13 +42,13 @@ type ErrorResponse = {
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:5000";
 const ANSWER_SECONDS = 8;
-const PREVIEW_SECONDS = 5;
 const REVEAL_SECONDS = 3;
 
 export const Quiz = ({ artistName, quizSession }: QuizProps) => {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [phase, setPhase] = useState<QuizPhase>("playing");
   const [timeLeft, setTimeLeft] = useState(ANSWER_SECONDS);
+  const [revealTimeLeft, setRevealTimeLeft] = useState(REVEAL_SECONDS);
   const [selectedChoiceId, setSelectedChoiceId] = useState<string | null>(null);
   const [answerResult, setAnswerResult] = useState<AnswerResult | null>(null);
   const [score, setScore] = useState(0);
@@ -57,8 +57,9 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const previewTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const audioUnlockedRef = useRef(false);
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const revealIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const revealTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedQuestionRef = useRef<string | null>(null);
 
@@ -66,14 +67,14 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
   const totalQuestions = quizSession.questions.length;
 
   const clearTimers = useCallback(() => {
-    if (previewTimeoutRef.current) {
-      clearTimeout(previewTimeoutRef.current);
-      previewTimeoutRef.current = null;
-    }
-
     if (countdownIntervalRef.current) {
       clearInterval(countdownIntervalRef.current);
       countdownIntervalRef.current = null;
+    }
+
+    if (revealIntervalRef.current) {
+      clearInterval(revealIntervalRef.current);
+      revealIntervalRef.current = null;
     }
 
     if (revealTimeoutRef.current) {
@@ -85,6 +86,7 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
   const resetQuestionState = useCallback(() => {
     submittedQuestionRef.current = null;
     setTimeLeft(ANSWER_SECONDS);
+    setRevealTimeLeft(REVEAL_SECONDS);
     setSelectedChoiceId(null);
     setAnswerResult(null);
     setAudioError("");
@@ -102,6 +104,50 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
     audio.currentTime = 0;
   }, []);
 
+  const getAudio = useCallback(() => {
+    if (!audioRef.current) {
+      audioRef.current = new Audio();
+    }
+
+    return audioRef.current;
+  }, []);
+
+  const playPreview = useCallback(
+    (previewUrl: string) => {
+      const audio = getAudio();
+
+      audio.pause();
+      audio.src = previewUrl;
+      audio.currentTime = 0;
+      audio.play().catch(() => {
+        setAudioError("Audio playback was blocked. You can still answer.");
+        // console.error("Audio play failed:", error);
+        // console.error("name:", error?.name);
+        // console.error("message:", error?.message);
+
+        // setAudioError(
+        //   `${error?.name || "PlaybackError"}: ${error?.message || "Unable to play preview."}`,
+        // );
+      });
+    },
+    [getAudio],
+  );
+
+  const unlockAudio = useCallback(() => {
+    if (audioUnlockedRef.current) {
+      return;
+    }
+
+    const audio = getAudio();
+
+    audio.play().catch(() => {
+      setAudioError("Audio playback was blocked. You can still answer.");
+    });
+    audio.pause();
+    audio.currentTime = 0;
+    audioUnlockedRef.current = true;
+  }, [getAudio]);
+
   const submitAnswer = useCallback(
     async (choiceId: string | null) => {
       if (!currentQuestion || phase !== "playing") {
@@ -117,7 +163,6 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
       setIsSubmitting(true);
       setSubmitError("");
       clearTimers();
-      stopAudio();
 
       try {
         const response = await fetch(
@@ -141,6 +186,7 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
 
         setAnswerResult(data);
         setScore(data.score);
+        setRevealTimeLeft(REVEAL_SECONDS);
         setPhase("revealing");
       } catch (error) {
         submittedQuestionRef.current = null;
@@ -158,27 +204,15 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
       currentQuestion,
       phase,
       quizSession.session_id,
-      stopAudio,
     ],
   );
 
   useEffect(() => {
-    if (!currentQuestion || phase !== "playing") {
+    if (!currentQuestion) {
       return;
     }
 
-    stopAudio();
-
-    const audio = new Audio(currentQuestion.preview);
-    audioRef.current = audio;
-
-    audio.play().catch(() => {
-      setAudioError("Audio playback was blocked. You can still answer.");
-    });
-
-    previewTimeoutRef.current = setTimeout(() => {
-      audio.pause();
-    }, PREVIEW_SECONDS * 1000);
+    playPreview(currentQuestion.preview);
 
     countdownIntervalRef.current = setInterval(() => {
       setTimeLeft((currentTimeLeft) => {
@@ -194,7 +228,7 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
       clearTimers();
       stopAudio();
     };
-  }, [clearTimers, currentIndex, currentQuestion, phase, stopAudio]);
+  }, [clearTimers, currentIndex, currentQuestion, playPreview, stopAudio]);
 
   useEffect(() => {
     if (phase === "playing" && timeLeft === 0) {
@@ -211,6 +245,16 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
       return;
     }
 
+    revealIntervalRef.current = setInterval(() => {
+      setRevealTimeLeft((currentTimeLeft) => {
+        if (currentTimeLeft <= 1) {
+          return 0;
+        }
+
+        return currentTimeLeft - 1;
+      });
+    }, 1000);
+
     revealTimeoutRef.current = setTimeout(() => {
       if (answerResult.is_last_question || currentIndex >= totalQuestions - 1) {
         setPhase("finished");
@@ -223,12 +267,23 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
     }, REVEAL_SECONDS * 1000);
 
     return () => {
+      if (revealIntervalRef.current) {
+        clearInterval(revealIntervalRef.current);
+        revealIntervalRef.current = null;
+      }
+
       if (revealTimeoutRef.current) {
         clearTimeout(revealTimeoutRef.current);
         revealTimeoutRef.current = null;
       }
     };
   }, [answerResult, currentIndex, phase, resetQuestionState, totalQuestions]);
+
+  useEffect(() => {
+    if (phase === "finished") {
+      stopAudio();
+    }
+  }, [phase, stopAudio]);
 
   useEffect(() => {
     return () => {
@@ -310,7 +365,14 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
               className={choiceClassName}
               disabled={phase !== "playing" || isSubmitting}
               key={choice.id}
-              onClick={() => void submitAnswer(choice.id)}
+              onClick={() => {
+                const wasAudioUnlocked = audioUnlockedRef.current;
+                unlockAudio();
+                if (!wasAudioUnlocked) {
+                  playPreview(currentQuestion.preview);
+                }
+                void submitAnswer(choice.id);
+              }}
               type="button"
             >
               {choice.title}
@@ -322,7 +384,7 @@ export const Quiz = ({ artistName, quizSession }: QuizProps) => {
       {isRevealing && answerResult ? (
         <p className="quiz-feedback">
           {answerResult.correct ? "Correct." : "Not quite."} Next question in{" "}
-          {REVEAL_SECONDS} seconds.
+          {revealTimeLeft} {revealTimeLeft === 1 ? "second" : "seconds"}.
         </p>
       ) : null}
     </div>
